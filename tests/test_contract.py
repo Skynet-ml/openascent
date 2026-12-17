@@ -4885,3 +4885,118 @@ def test_read_constraints_passes_legacy_forms_to_the_toml_check(tmp_path: Path) 
     assert constraints.editable_paths == ("src",)
     with pytest.raises(ConstraintsError, match="must be written 'src'"):
         read_constraints(archive)
+
+
+_OWN_OPTIMIZER = (
+    b'version = 1\n[run]\nentry = "run.py:main"\n'
+    b'[optimizer]\nentry = ["python", "opt/optimizer.py"]\n'
+)
+
+
+def test_the_optimizer_entry_is_read_and_its_files_are_protected(tmp_path: Path) -> None:
+    """``[optimizer] entry`` is a command list, and no version can rewrite it (SKY-1294).
+
+    Args:
+        tmp_path: Folder for the packed snapshot.
+    """
+    constraints = _read(tmp_path, _OWN_OPTIMIZER, {"opt/optimizer.py": b"# optimizer\n"})
+    assert constraints is not None
+
+    environment = effective_environment(constraints, approved_editable=["."], approved_setup=None)
+
+    assert constraints.optimizer_entry == ("python", "opt/optimizer.py")
+    assert constraints.optimizer_command_files == ("opt/optimizer.py",)
+    assert constraints.proposer_command_files == ()
+    assert environment.protected_paths == (CONSTRAINTS_FILE, "opt/optimizer.py")
+    assert environment.notes == (
+        "The contract file names an optimizer command: python opt/optimizer.py",
+    )
+
+
+def test_a_contract_without_an_optimizer_keeps_the_runners_own() -> None:
+    """With no ``[optimizer]``, the entry is ``None`` and the environment does not change."""
+    constraints = parse_constraints(_CFCA + _RUN)
+
+    assert constraints.optimizer_entry is None
+    assert constraints.optimizer_command_files == ()
+
+
+@pytest.mark.parametrize("value", ['"python optimizer.py"', "[]", '[""]', '["python", 1]', "1"])
+def test_an_optimizer_entry_that_is_not_a_command_list_fails(value: str) -> None:
+    """``[optimizer] entry`` takes only a list of non-empty strings.
+
+    Args:
+        value: The TOML value of entry.
+    """
+    raw = b'version = 1\n[run]\nentry = "run.py:main"\n[optimizer]\nentry = ' + value.encode()
+    with pytest.raises(ConstraintsError, match=r"\[optimizer\] entry must be a command list"):
+        parse_constraints(raw + b"\n")
+
+
+def test_an_unknown_optimizer_key_fails() -> None:
+    """``[optimizer]`` has only ``entry``, so a typo is an error, not a silent default."""
+    with pytest.raises(ConstraintsError, match="optimizer"):
+        parse_constraints(_OWN_OPTIMIZER + b'setup = ["pip", "install", "x"]\n')
+
+
+def test_an_optimizer_entry_through_a_link_fails(tmp_path: Path) -> None:
+    """A link would leave the real optimizer file open to a version.
+
+    Args:
+        tmp_path: Folder for the packed snapshot.
+    """
+    raw = b'version = 1\n[run]\nentry = "run.py:main"\n[optimizer]\nentry = ["python", "opt.py"]\n'
+    archive = _archive(
+        tmp_path,
+        {CONSTRAINTS_FILE: raw, "real.py": b"# real\n"},
+        link="real.py",
+        link_name="opt.py",
+    )
+    with pytest.raises(
+        ConstraintsError, match=r"\[optimizer\] entry names 'opt.py'.*the optimizer"
+    ):
+        read_constraints(archive)
+
+
+def test_an_editable_path_that_only_the_optimizer_protects_names_the_optimizer(
+    tmp_path: Path,
+) -> None:
+    """The error blames ``[optimizer] entry`` and its files.
+
+    Args:
+        tmp_path: Folder for the packed snapshot.
+    """
+    constraints = _read(tmp_path, _OWN_OPTIMIZER, {"opt/optimizer.py": b"# optimizer\n"})
+    assert constraints is not None
+
+    with pytest.raises(
+        ConstraintsError, match=r"the files that \[optimizer\] entry name \(opt/optimizer.py\)"
+    ) as caught:
+        effective_environment(
+            constraints, approved_editable=["opt/optimizer.py"], approved_setup=None
+        )
+
+    assert (caught.value.section, caught.value.key) == ("optimizer", "entry")
+
+
+def test_the_proposer_and_optimizer_files_are_both_protected(tmp_path: Path) -> None:
+    """Both commands keep their files out of reach of a version.
+
+    Args:
+        tmp_path: Folder for the packed snapshot.
+    """
+    raw = _OWN_OPTIMIZER + b'[proposer]\nentry = ["node", "agent/run.js"]\n'
+    files = {"opt/optimizer.py": b"# optimizer\n", "agent/run.js": b"// agent"}
+    constraints = _read(tmp_path, raw, files)
+    assert constraints is not None
+
+    environment = effective_environment(constraints, approved_editable=["."], approved_setup=None)
+
+    assert environment.protected_paths == (CONSTRAINTS_FILE, "agent/run.js", "opt/optimizer.py")
+    with pytest.raises(
+        ConstraintsError,
+        match=r"\[proposer\] entry and setup, and \[optimizer\] entry name",
+    ):
+        effective_environment(
+            constraints, approved_editable=["agent/run.js", "opt/optimizer.py"], approved_setup=None
+        )

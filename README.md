@@ -243,6 +243,11 @@ The module `openascent.contract` reads and checks `ascent.toml`. It uses only th
 
   All other rules stay the same. New checks keep the default, `False`.
 
+`[optimizer] entry` names your own optimizer command, for example `["python", "optimizer.py"]`. It is a command list, as `[proposer] entry` is. The contract has the value in `optimizer_entry`.
+`read_constraints` finds the repository files that the command names, and the run protects them, so that no version can change the search that judges it.
+The run protects them also when the runner uses its own optimizer.
+See [Optimizers](#optimizers).
+
 The runner gives its own limits as a `RunnerLimits`: the most vCPUs of a box (default 32) and the longest `timeout` of `[run]` and of a stage (default: no maximum).
 The defaults are the limits of the Skynet runner.
 When the file does not set a value, the parser uses the default cut to the limit: an unset `timeout` is `min(60, max_timeout)`, and an unset stage `vcpus` is `min(2, max_vcpus)`.
@@ -410,6 +415,140 @@ curl -sS -X POST "$ASCENT_STAGE_FACT_FINDER_URL" \
 ```
 
 It prints the answer, for example `{"output": ["Paris"]}`.
+
+## Optimizers
+
+An optimizer decides which candidates to make, run and score. It is a component too: you can write it in any language.
+The runner starts it as a run call, under the two-file rule, and gives it six step URLs.
+The optimizer calls three steps to search:
+
+- `edit`: the Proposer makes one new candidate for each item. Reflection is part of the Proposer.
+- `run`: a candidate runs on one case for each item. Candidate code may call task models.
+- `eval`: the metric scores one run for each item. Metric code may call judges.
+
+Three more steps help it learn and report:
+
+- `history`: the edits, outputs, scores and feedback of this run, or of every run on the repository.
+- `memory`: keys and values that last across runs on the repository.
+- `log`: log events.
+
+### The optimizer's files
+
+The input file holds `{"input": {...}}` with these keys. A runner can add keys.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `baseline` | string | The id of the starting candidate. |
+| `cases` | integer | How many cases the run has. A run item names a case by its index, from 0. |
+| `budget` | object | The limits of the search, for example `{"edits": 20}`. The runner also stops the optimizer at its time limit. |
+| `direction` | `"maximize"` or `"minimize"` | Which way the score improves. |
+
+The output file holds `{"output": {"best": "<candidate id>"}}`. `best` is `null` when no candidate is good enough. Other keys are allowed.
+
+Because an optimizer is a plain run call, a later runner can run an optimizer as a candidate, and optimize the optimizer.
+
+### Step calls
+
+Each step is a stage. Its URL is in `ASCENT_STAGE_<STEP>_URL`, with the stage name rule:
+
+| Variable | Step |
+| --- | --- |
+| `ASCENT_STAGE_EDIT_URL` | edit |
+| `ASCENT_STAGE_RUN_URL` | run |
+| `ASCENT_STAGE_EVAL_URL` | eval |
+| `ASCENT_STAGE_HISTORY_URL` | history |
+| `ASCENT_STAGE_MEMORY_URL` | memory |
+| `ASCENT_STAGE_LOG_URL` | log |
+
+Each step call is a stage call. POST the body `{"input": {"call_id": "<id>", "items": [<item>, ...]}}`.
+A success answer has a 2xx status and the body `{"output": {"items": [<result>, ...]}}`: one result for each item, in item order.
+The runner can work on the items of one call in parallel. To work in parallel, put many items in one call.
+An item that fails has the result `{"error": "<text>"}`. The other items still have their results.
+A call that fails as a whole gets the error answer of the helpers: a status that is not 2xx and `{"error": "<text>"}`.
+
+| Step | Item | Result |
+| --- | --- | --- |
+| edit | `{"parents": ["<candidate id>", ...], "instruction": "<text>", "context": <any>}`. Only `parents` is required. | `{"candidate": "<new id>", "summary": "<text>"}` |
+| run | `{"candidate": "<id>", "case": <index>}` | `{"run": "<run id>", "output": <any>, "elapsed_s": <seconds>}` |
+| eval | `{"run": "<run id>"}` | The metric answer object: `score`, and maybe `feedback` and `scores`. |
+| history | `{"scope": "run" or "repository", "after": <index>, "limit": <count>, "steps": ["edit", "run", "eval"]}`. Each key is optional. The defaults are `"run"`, 0, 100 and all three steps. | `{"events": [<event>, ...], "next": <index>}`. Pass `next` as `after` to read the next page. |
+| memory | `{"op": "get", "key": "<k>"}`, `{"op": "set", "key": "<k>", "value": <any>}`, `{"op": "delete", "key": "<k>"}` or `{"op": "list", "prefix": "<p>"}` | get: `{"found": <bool>, "value": <any>}`. list: `{"keys": [...]}`. set and delete: `{}`. |
+| log | `{"event": "<name>", "fields": {...}}` | `{}` |
+
+A history event is `{"index", "run_id", "step", "call_id", "item", "result"}`: one edit, run or eval item and its result.
+The memory items of one call apply in order.
+`ascent.schema.json` holds the exact form of each body in `$defs`: `optimizer_<step>_request`, `optimizer_<step>_answer`, `optimizer_input` and `optimizer_output`.
+
+### Recovery
+
+The `call_id` names the call. The runner keeps a step log of its finished calls.
+When a `call_id` comes again with the same step and items, the runner gives the answer from the log and does not do the work again.
+When it comes with other items, the runner gives an error answer.
+When it comes while the first call is still running, for example as a retry after a lost connection, the runner waits for the first answer and gives it to both.
+So an optimizer that restarts after a crash sends the same ids for its finished calls, gets the same answers at no cost, and goes on from where it stopped.
+
+The runner keeps one step log for each run, not for the repository. A new run starts with an empty log, so it never gets the answers of a past run.
+
+Make each id stable: the same in each start of the same program, and new for each call. For example `round-3-edit`.
+The Python SDK makes the id from the call's place in the program, the id of the call before it, and a digest of its items: `<n>-<step>-<digest>`.
+The ids chain: when a restarted program makes one call with other items, that call and each call after it get new ids, and the runner does their work again.
+A program that makes its own ids, such as the shell example, gets an error answer when it sends an old id with other items. Put what can change in the id, or stop on the error.
+
+### The Python SDK
+
+```python
+from openascent import Sdk, run_optimizer
+
+
+def optimize(sdk: Sdk) -> dict:
+    baseline, cases = sdk.input["baseline"], range(sdk.input["cases"])
+    edits = sdk.edit([{"parents": [baseline], "context": {"sample": i}} for i in range(4)])
+    candidates = [baseline] + [e["candidate"] for e in edits if "candidate" in e]
+    pairs = [(c, k) for c in candidates for k in cases]
+    runs = sdk.run([{"candidate": c, "case": k} for c, k in pairs])
+    # Short form: it assumes that each run succeeds. The example file handles failures.
+    scores = sdk.eval([{"run": r["run"]} for r in runs])
+    sign = -1 if sdk.input.get("direction") == "minimize" else 1
+    totals = dict.fromkeys(candidates, 0.0)
+    for (c, _), score in zip(pairs, scores):
+        totals[c] += sign * score["score"] if "score" in score else float("-inf")
+    return {"best": max(candidates, key=totals.get)}
+
+
+if __name__ == "__main__":
+    run_optimizer(optimize)
+```
+
+- `run_optimizer(optimize)` reads the input file, calls `optimize(sdk)`, and writes the return value as the output.
+- `sdk.input` is the optimizer's input.
+- `sdk.edit`, `sdk.run`, `sdk.eval`, `sdk.history`, `sdk.memory` and `sdk.log` each take a list of item dicts and return a list of result dicts.
+- A list with no items sends no call.
+- A step call that fails as a whole raises `OptimizeError`, a kind of `HelperError`. A bad item list raises `ValueError` before any request.
+- When the runner cannot be reached, or answers 502, 503 or 504, the SDK sends the call again with the same id, 5 times at most, with a wait that doubles from 0.5 s, up to 8 s. So a runner that stays down fails the call after about 15 s. A URL that is not valid fails at once. A retry never does the work twice.
+- Make the calls in a fixed order. Do not make step calls from many threads: put the items in one call.
+
+### Try an optimizer
+
+`LocalRunner` is a small runner in one process, for tests. You give it the work of edit, run and eval as one function each. It serves all six steps and keeps a step log.
+`python -m openascent.optimize` runs an optimizer command against a toy task on a `LocalRunner`, and prints the output and the count of calls that did work:
+
+```sh
+cd examples/optimizer_best_of_n
+python -m openascent.optimize -- python optimizer.py
+```
+
+In the toy task, a candidate is a number. The baseline `c0` is 0 and the best candidate is 7.
+The examples are `examples/optimizer_best_of_n/optimizer.py` (Python, Best-of-N) and `examples/optimizer_shell/optimizer.sh` (POSIX sh with curl and jq, no library).
+
+### An edit call with curl
+
+```sh
+curl -sS -X POST "$ASCENT_STAGE_EDIT_URL" \
+  -H 'Content-Type: application/json' \
+  -d '{"input": {"call_id": "round-1-edit", "items": [{"parents": ["c0"]}]}}'
+```
+
+It prints the answer, for example `{"output": {"items": [{"candidate": "c1", "summary": "..."}]}}`.
 
 ## The run record
 
@@ -596,7 +735,7 @@ The package does not validate records. It has no dependency for that. Use a JSON
 Install from PyPI, with a pinned version:
 
 ```sh
-pip install openascent==0.4.6
+pip install openascent==0.5.0
 ```
 
 Or install from the repository, at a release tag:
