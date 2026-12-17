@@ -11,13 +11,15 @@ import os
 import urllib.error
 import urllib.parse
 import urllib.request
-from http.client import HTTPException
+from http.client import HTTPException, InvalidURL
 from pathlib import Path
 
 from .component import _input_bytes
 from .result import InvalidJsonError, load_json
 
 MAX_ANSWER_BYTES = 16 * 1024 * 1024
+# The gateway answers of a runner that restarts: the same call can succeed later.
+_RETRYABLE_STATUSES = frozenset({502, 503, 504})
 _IMAGE_SIGNATURES = (
     (b"\x89PNG\r\n\x1a\n", "image/png"),
     (b"\xff\xd8\xff", "image/jpeg"),
@@ -27,7 +29,15 @@ _IMAGE_SIGNATURES = (
 
 
 class HelperError(Exception):
-    """A helper call failed."""
+    """A helper call failed.
+
+    ``status`` is the status code of an error answer, else ``None``.
+    ``retryable`` is true when the same call can succeed when sent again: the
+    connection failed, or the answer has the status 502, 503 or 504.
+    """
+
+    status: int | None = None
+    retryable: bool = False
 
 
 class StageError(HelperError):
@@ -297,9 +307,15 @@ def _post(
             data = answer.read(MAX_ANSWER_BYTES + 1)
     except urllib.error.HTTPError as answer:
         text = _error_text(answer)
-        raise error(f"{what} gave an error answer with status {answer.code}: {text}") from None
+        failed = error(f"{what} gave an error answer with status {answer.code}: {text}")
+        failed.status = answer.code
+        failed.retryable = answer.code in _RETRYABLE_STATUSES
+        raise failed from None
     except (urllib.error.URLError, HTTPException, OSError, ValueError) as failure:
-        raise error(f"{what} cannot be reached at {url}: {failure}") from None
+        failed = error(f"{what} cannot be reached at {url}: {failure}")
+        # A ValueError or an InvalidURL is a bad URL, which fails again in the same way.
+        failed.retryable = not isinstance(failure, ValueError | InvalidURL)
+        raise failed from None
     if len(data) > MAX_ANSWER_BYTES:
         raise error(f"{what} gave an answer larger than {MAX_ANSWER_BYTES} bytes.")
     return data

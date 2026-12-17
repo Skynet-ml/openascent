@@ -109,6 +109,24 @@
         }
       }
     },
+    "optimizer": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entry": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300,
+            "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]*$"
+          },
+          "minItems": 1,
+          "maxItems": 50,
+          "description": "The optimizer command, such as [\"python\", \"optimizer.py\"]. It calls the edit, run and eval steps."
+        }
+      }
+    },
     "metric": {
       "type": "object",
       "additionalProperties": false,
@@ -472,6 +490,785 @@
         "required": [
           "url"
         ]
+      }
+    }
+  },
+  "$defs": {
+    "optimizer_input": {
+      "description": "The optimizer's input file: a run call input.",
+      "type": "object",
+      "required": [
+        "input"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "baseline",
+            "cases"
+          ],
+          "properties": {
+            "baseline": {
+              "type": "string",
+              "minLength": 1,
+              "description": "A candidate id that the runner gave."
+            },
+            "cases": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "How many cases the run has."
+            },
+            "budget": {
+              "type": "object",
+              "description": "Limits, such as edits."
+            },
+            "direction": {
+              "enum": [
+                "maximize",
+                "minimize"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "optimizer_output": {
+      "description": "The optimizer's output file: a run call output.",
+      "type": "object",
+      "required": [
+        "output"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "output": {
+          "type": "object",
+          "required": [
+            "best"
+          ],
+          "properties": {
+            "best": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "A candidate id that the runner gave."
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "optimizer_edit_request": {
+      "description": "The body of a POST to ASCENT_STAGE_EDIT_URL.",
+      "type": "object",
+      "required": [
+        "input"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "call_id",
+            "items"
+          ],
+          "properties": {
+            "call_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "description": "The stable id of the call. The same id gets the same answer, from the runner's step log."
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "parents"
+                ],
+                "properties": {
+                  "parents": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "A candidate id that the runner gave."
+                    },
+                    "minItems": 1
+                  },
+                  "instruction": {
+                    "type": "string",
+                    "description": "Text for the Proposer."
+                  },
+                  "context": {
+                    "description": "Any JSON value for the Proposer."
+                  }
+                }
+              },
+              "maxItems": 10000
+            }
+          }
+        }
+      }
+    },
+    "optimizer_edit_answer": {
+      "description": "The body of a 2xx answer of the edit step.",
+      "type": "object",
+      "required": [
+        "output"
+      ],
+      "properties": {
+        "output": {
+          "type": "object",
+          "required": [
+            "items"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "description": "One result for each item, in item order.",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "required": [
+                      "error"
+                    ],
+                    "properties": {
+                      "error": {
+                        "type": "string",
+                        "description": "Why this item failed."
+                      }
+                    },
+                    "description": "The result of an item that failed. The other items still have results."
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "candidate"
+                    ],
+                    "properties": {
+                      "candidate": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "A candidate id that the runner gave."
+                      },
+                      "summary": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "optimizer_run_request": {
+      "description": "The body of a POST to ASCENT_STAGE_RUN_URL.",
+      "type": "object",
+      "required": [
+        "input"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "call_id",
+            "items"
+          ],
+          "properties": {
+            "call_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "description": "The stable id of the call. The same id gets the same answer, from the runner's step log."
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "candidate",
+                  "case"
+                ],
+                "properties": {
+                  "candidate": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A candidate id that the runner gave."
+                  },
+                  "case": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "The index of a case of the run."
+                  }
+                }
+              },
+              "maxItems": 10000
+            }
+          }
+        }
+      }
+    },
+    "optimizer_run_answer": {
+      "description": "The body of a 2xx answer of the run step.",
+      "type": "object",
+      "required": [
+        "output"
+      ],
+      "properties": {
+        "output": {
+          "type": "object",
+          "required": [
+            "items"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "description": "One result for each item, in item order.",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "required": [
+                      "error"
+                    ],
+                    "properties": {
+                      "error": {
+                        "type": "string",
+                        "description": "Why this item failed."
+                      }
+                    },
+                    "description": "The result of an item that failed. The other items still have results."
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "run",
+                      "output"
+                    ],
+                    "properties": {
+                      "run": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "The id of this run, for eval."
+                      },
+                      "output": {
+                        "description": "The candidate's output, any JSON value."
+                      },
+                      "elapsed_s": {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "optimizer_eval_request": {
+      "description": "The body of a POST to ASCENT_STAGE_EVAL_URL.",
+      "type": "object",
+      "required": [
+        "input"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "call_id",
+            "items"
+          ],
+          "properties": {
+            "call_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "description": "The stable id of the call. The same id gets the same answer, from the runner's step log."
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "run"
+                ],
+                "properties": {
+                  "run": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "maxItems": 10000
+            }
+          }
+        }
+      }
+    },
+    "optimizer_eval_answer": {
+      "description": "The body of a 2xx answer of the eval step.",
+      "type": "object",
+      "required": [
+        "output"
+      ],
+      "properties": {
+        "output": {
+          "type": "object",
+          "required": [
+            "items"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "description": "One result for each item, in item order.",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "required": [
+                      "error"
+                    ],
+                    "properties": {
+                      "error": {
+                        "type": "string",
+                        "description": "Why this item failed."
+                      }
+                    },
+                    "description": "The result of an item that failed. The other items still have results."
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "score"
+                    ],
+                    "properties": {
+                      "score": {
+                        "type": "number"
+                      },
+                      "feedback": {
+                        "type": "string"
+                      },
+                      "scores": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "object",
+                          "required": [
+                            "score"
+                          ],
+                          "properties": {
+                            "score": {
+                              "type": "number"
+                            },
+                            "feedback": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "description": "The metric answer object."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "optimizer_history_request": {
+      "description": "The body of a POST to ASCENT_STAGE_HISTORY_URL.",
+      "type": "object",
+      "required": [
+        "input"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "call_id",
+            "items"
+          ],
+          "properties": {
+            "call_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "description": "The stable id of the call. The same id gets the same answer, from the runner's step log."
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "scope": {
+                    "enum": [
+                      "run",
+                      "repository"
+                    ],
+                    "default": "run"
+                  },
+                  "after": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": 0
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": 100
+                  },
+                  "steps": {
+                    "type": "array",
+                    "items": {
+                      "enum": [
+                        "edit",
+                        "run",
+                        "eval"
+                      ]
+                    }
+                  }
+                }
+              },
+              "maxItems": 10000
+            }
+          }
+        }
+      }
+    },
+    "optimizer_history_answer": {
+      "description": "The body of a 2xx answer of the history step.",
+      "type": "object",
+      "required": [
+        "output"
+      ],
+      "properties": {
+        "output": {
+          "type": "object",
+          "required": [
+            "items"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "description": "One result for each item, in item order.",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "required": [
+                      "error"
+                    ],
+                    "properties": {
+                      "error": {
+                        "type": "string",
+                        "description": "Why this item failed."
+                      }
+                    },
+                    "description": "The result of an item that failed. The other items still have results."
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "events",
+                      "next"
+                    ],
+                    "properties": {
+                      "events": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "index",
+                            "run_id",
+                            "step",
+                            "call_id",
+                            "item",
+                            "result"
+                          ],
+                          "properties": {
+                            "index": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "run_id": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "step": {
+                              "enum": [
+                                "edit",
+                                "run",
+                                "eval"
+                              ]
+                            },
+                            "call_id": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "item": {
+                              "type": "object"
+                            },
+                            "result": {
+                              "type": "object"
+                            }
+                          }
+                        }
+                      },
+                      "next": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "The after value of the next page."
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "optimizer_memory_request": {
+      "description": "The body of a POST to ASCENT_STAGE_MEMORY_URL.",
+      "type": "object",
+      "required": [
+        "input"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "call_id",
+            "items"
+          ],
+          "properties": {
+            "call_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "description": "The stable id of the call. The same id gets the same answer, from the runner's step log."
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "op"
+                ],
+                "properties": {
+                  "op": {
+                    "enum": [
+                      "get",
+                      "set",
+                      "delete",
+                      "list"
+                    ]
+                  },
+                  "key": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "value": {
+                    "description": "Any JSON value, for set."
+                  },
+                  "prefix": {
+                    "type": "string",
+                    "description": "For list."
+                  }
+                },
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "op": {
+                          "enum": [
+                            "get",
+                            "set",
+                            "delete"
+                          ]
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "key"
+                      ]
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "op": {
+                          "const": "set"
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "value"
+                      ]
+                    }
+                  }
+                ]
+              },
+              "maxItems": 10000
+            }
+          }
+        }
+      }
+    },
+    "optimizer_memory_answer": {
+      "description": "The body of a 2xx answer of the memory step.",
+      "type": "object",
+      "required": [
+        "output"
+      ],
+      "properties": {
+        "output": {
+          "type": "object",
+          "required": [
+            "items"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "description": "One result for each item, in item order.",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "required": [
+                      "error"
+                    ],
+                    "properties": {
+                      "error": {
+                        "type": "string",
+                        "description": "Why this item failed."
+                      }
+                    },
+                    "description": "The result of an item that failed. The other items still have results."
+                  },
+                  {
+                    "type": "object",
+                    "description": "get: found and value. list: keys. set and delete: {}.",
+                    "properties": {
+                      "found": {
+                        "type": "boolean"
+                      },
+                      "value": {},
+                      "keys": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "optimizer_log_request": {
+      "description": "The body of a POST to ASCENT_STAGE_LOG_URL.",
+      "type": "object",
+      "required": [
+        "input"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "call_id",
+            "items"
+          ],
+          "properties": {
+            "call_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "description": "The stable id of the call. The same id gets the same answer, from the runner's step log."
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "event"
+                ],
+                "properties": {
+                  "event": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "fields": {
+                    "type": "object"
+                  }
+                }
+              },
+              "maxItems": 10000
+            }
+          }
+        }
+      }
+    },
+    "optimizer_log_answer": {
+      "description": "The body of a 2xx answer of the log step.",
+      "type": "object",
+      "required": [
+        "output"
+      ],
+      "properties": {
+        "output": {
+          "type": "object",
+          "required": [
+            "items"
+          ],
+          "properties": {
+            "items": {
+              "type": "array",
+              "description": "One result for each item, in item order.",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "required": [
+                      "error"
+                    ],
+                    "properties": {
+                      "error": {
+                        "type": "string",
+                        "description": "Why this item failed."
+                      }
+                    },
+                    "description": "The result of an item that failed. The other items still have results."
+                  },
+                  {
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          }
+        }
       }
     }
   }

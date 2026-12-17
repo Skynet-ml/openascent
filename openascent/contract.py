@@ -100,6 +100,8 @@ _SECTIONS: dict[str, frozenset[str]] = {
     "setup": frozenset({"command"}),
     # entry and setup name the user's own proposer command (SKY-753).
     "proposer": _ROLE_KEYS | {"entry", "setup"},
+    # entry names the user's own optimizer command, which calls edit, run and eval (SKY-1294).
+    "optimizer": frozenset({"entry"}),
     # direction says which way the score improves (SKY-750); setup builds the metric once (SKY-740);
     # scores gives each named score its own direction (SKY-775).
     "metric": frozenset(
@@ -741,6 +743,10 @@ class RepoConstraints:
     # The repository files and folders that entry and setup name; read_constraints fills them,
     # and the file proposer protects them.
     proposer_command_files: tuple[str, ...] = ()
+    # None keeps the runner's own optimizer; else the command of the user's own one (SKY-1294).
+    optimizer_entry: tuple[str, ...] | None = None
+    # The repository files and folders that [optimizer] entry names; read_constraints fills them.
+    optimizer_command_files: tuple[str, ...] = ()
     targets: Mapping[str, TargetStage] = field(default_factory=dict)
     services: Mapping[str, ServiceSpec] = field(default_factory=dict)
     metric: MetricSpec = MetricSpec()
@@ -2818,6 +2824,8 @@ def _parse_constraints(
             section="proposer",
             key="setup",
         )
+    optimizer_section = document.get("optimizer", {})
+    optimizer_entry = problems.check(_command, optimizer_section, "entry", "[optimizer]")
     run_entry, run_timeout = _run(document.get("run"), limits, problems)
     run_section = document.get("run", {})
     run_role = _role(run_section, "[run]", declared, problems)
@@ -2979,6 +2987,7 @@ def _parse_constraints(
         proposer=RoleEnvironment(**proposer),
         proposer_entry=proposer_entry,
         proposer_setup=proposer_setup,
+        optimizer_entry=optimizer_entry,
         targets=targets,
         services=services,
         metric=metric,
@@ -3140,7 +3149,9 @@ def _check_dockerfiles(constraints: RepoConstraints, archive: Path) -> None:
 
 
 def _load_command_files(constraints: RepoConstraints, archive: Path) -> RepoConstraints:
-    """Find the repository files and folders that ``[proposer] entry`` and ``setup`` name.
+    """Find the repository files and folders that the proposer and optimizer commands name.
+
+    The commands are ``[proposer] entry`` and ``setup``, and ``[optimizer] entry``.
 
     An argument names a path when, normalized, it is relative and equals a
     file or a symbolic link of the snapshot, such as ``agent/run.js``, or a
@@ -3153,14 +3164,15 @@ def _load_command_files(constraints: RepoConstraints, archive: Path) -> RepoCons
         archive: The repository tree as a gzip tar archive, the same snapshot the toml came from.
 
     Returns:
-        The proposal with ``proposer_command_files`` filled, unchanged without an entry.
+        The proposal with ``proposer_command_files`` and ``optimizer_command_files``
+        filled, unchanged without an entry.
 
     Raises:
         ConstraintsError: With one error for each argument that names a
             symbolic link of the snapshot, a path inside a linked folder, or a
             folder that holds a symbolic link at any depth.
     """
-    if constraints.proposer_entry is None:
+    if constraints.proposer_entry is None and constraints.optimizer_entry is None:
         return constraints
     with tarfile.open(archive, "r:gz") as packed:
         members = [member for member in packed.getmembers() if member.isfile() or member.issym()]
@@ -3168,10 +3180,11 @@ def _load_command_files(constraints: RepoConstraints, archive: Path) -> RepoCons
     links = {str(PurePosixPath(member.name)) for member in members if member.issym()}
     paths = {str(path) for file in files for path in (file, *file.parents)} - {"."}
     problems = _Problems()
-    named: list[str] = []
-    for key, command in (
-        ("entry", constraints.proposer_entry),
-        ("setup", constraints.proposer_setup or ()),
+    named: dict[str, list[str]] = {"proposer": [], "optimizer": []}
+    for section, key, command in (
+        ("proposer", "entry", constraints.proposer_entry or ()),
+        ("proposer", "setup", constraints.proposer_setup or ()),
+        ("optimizer", "entry", constraints.optimizer_entry or ()),
     ):
         for part in command:
             if part.startswith("/"):
@@ -3189,10 +3202,10 @@ def _load_command_files(constraints: RepoConstraints, archive: Path) -> RepoCons
             )
             if link is not None:
                 problems.add(
-                    f"{CONSTRAINTS_FILE}: [proposer] {key} names '{part}', which goes through the"
+                    f"{CONSTRAINTS_FILE}: [{section}] {key} names '{part}', which goes through the"
                     f" symbolic link '{link}'. Name the real path, so that no version can change"
-                    " the proposer.",
-                    section="proposer",
+                    f" the {section}.",
+                    section=section,
                     key=key,
                 )
                 continue
@@ -3201,17 +3214,21 @@ def _load_command_files(constraints: RepoConstraints, archive: Path) -> RepoCons
             inner = next((name for name in sorted(links) if name.startswith(f"{path}/")), None)
             if inner is not None:
                 problems.add(
-                    f"{CONSTRAINTS_FILE}: [proposer] {key} names the folder '{part}', which holds"
+                    f"{CONSTRAINTS_FILE}: [{section}] {key} names the folder '{part}', which holds"
                     f" the symbolic link '{inner}'. Remove the link from the folder, so that no"
-                    " version can change the proposer.",
-                    section="proposer",
+                    f" version can change the {section}.",
+                    section=section,
                     key=key,
                 )
                 continue
             if path in paths:
-                named.append(path)
+                named[section].append(path)
     problems.raise_any()
-    return replace(constraints, proposer_command_files=tuple(dict.fromkeys(named)))
+    return replace(
+        constraints,
+        proposer_command_files=tuple(dict.fromkeys(named["proposer"])),
+        optimizer_command_files=tuple(dict.fromkeys(named["optimizer"])),
+    )
 
 
 def _load_compose(
@@ -3903,7 +3920,10 @@ def effective_environment(
     # the setup it runs, that writes the next versions.
     # Only exact argv paths are known here; the docs tell
     # users to protect the files the command imports.
-    command_files = constraints.proposer_command_files if use_file_proposer else ()
+    proposer_files = constraints.proposer_command_files if use_file_proposer else ()
+    # Nor the optimizer command, which chooses the versions that win (SKY-1294).
+    optimizer_files = constraints.optimizer_command_files
+    command_files = tuple(dict.fromkeys((*proposer_files, *optimizer_files)))
     protected = _automatic_protected(
         rule_files=constraints.rule_files,
         mcp_files=constraints.mcp_files,
@@ -3917,12 +3937,20 @@ def effective_environment(
     if all(_inside(path, protected) for path in editable):
         without_commands = tuple(path for path in protected if path not in command_files)
         if command_files and not all(_inside(path, without_commands) for path in editable):
+            owners = [
+                (section, label)
+                for section, label, files in (
+                    ("proposer", "[proposer] entry and setup", proposer_files),
+                    ("optimizer", "[optimizer] entry", optimizer_files),
+                )
+                if files
+            ]
             raise ConstraintsError(
                 f"{CONSTRAINTS_FILE} protects every editable path ({', '.join(editable)}), because"
-                " the run protects the files that [proposer] entry and setup name"
-                f" ({', '.join(command_files)}), so no version could change anything. Make a path"
-                " outside those files editable.",
-                section="proposer",
+                f" the run protects the files that {', and '.join(label for _, label in owners)}"
+                f" name ({', '.join(command_files)}), so no version could change anything. Make a"
+                " path outside those files editable.",
+                section=owners[0][0],
                 key="entry",
             )
         raise ConstraintsError(
@@ -3979,6 +4007,11 @@ def effective_environment(
         notes.append(
             "The run uses the proposer command in the contract file:"
             f" {shlex.join(constraints.proposer_entry or ())}"
+        )
+    if constraints.optimizer_entry is not None:
+        notes.append(
+            "The contract file names an optimizer command:"
+            f" {shlex.join(constraints.optimizer_entry)}"
         )
     return RepoEnvironment(
         editable_paths=editable,
